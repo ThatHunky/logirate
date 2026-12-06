@@ -8,4 +8,5 @@ pub mod config;
 pub mod foreground;
 pub mod hidpp;
 pub mod paths;
+pub mod tray;
 pub mod watch;

@@ -5,7 +5,7 @@ use logirate::hidpp::{Device, Mode, feature};
 const HELP: &str = "logirate: per-app polling rate for Logitech mice (no G HUB)
 
 usage:
-  logirate info                        show the mouse, its rates, mode and DPI
+  logirate info                        show the mouse, its rates, mode, DPI and battery
   logirate set <hz|onboard> [dpi]      set a rate now, or hand back to the onboard profile
   logirate rules                       list the configured rules
   logirate add <process|path> <hz|onboard> [--dpi N] [--title TEXT] [--running] [--name NAME]
@@ -87,6 +87,11 @@ fn info() -> Result<()> {
     match dev.dpi() {
         Ok(d) => println!("dpi      : {d}{}", d.lod.map(|l| format!(" (lift-off setting {l})")).unwrap_or_default()),
         Err(e) => println!("dpi      : ({e})"),
+    }
+    match dev.battery() {
+        Ok(Some(b)) => println!("battery  : {b}"),
+        Ok(None) => println!("battery  : (not reported)"),
+        Err(e) => println!("battery  : ({e})"),
     }
     if std::env::args().any(|a| a == "--raw") && dev.has(feature::EXT_ADJUSTABLE_DPI)? {
         println!("raw 2202 : {:02x?}", dev.dpi_raw()?);

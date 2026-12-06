@@ -20,11 +20,13 @@ fn sw_id() -> u8 {
     (std::process::id() % 15 + 1) as u8
 }
 const TIMEOUT: Duration = Duration::from_millis(800);
+static REQUEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// HID++ 2.0 feature IDs used here.
 pub mod feature {
     pub const ROOT: u16 = 0x0000;
     pub const DEVICE_NAME: u16 = 0x0005;
+    pub const UNIFIED_BATTERY: u16 = 0x1004;
     pub const ADJUSTABLE_DPI: u16 = 0x2201;
     pub const EXT_ADJUSTABLE_DPI: u16 = 0x2202;
     pub const REPORT_RATE: u16 = 0x8060;
@@ -51,6 +53,54 @@ impl fmt::Display for Mode {
         }
     }
 }
+
+/// What the battery is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Charging {
+    Discharging,
+    Charging,
+    /// On the cable and full.
+    Full,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    /// False when the mouse only reports a coarse level (full / good / low / critical).
+    pub exact: bool,
+    pub charging: Charging,
+}
+
+impl Battery {
+    pub fn is_low(&self) -> bool {
+        self.percent <= 20 && self.charging == Charging::Discharging
+    }
+}
+
+impl fmt::Display for Battery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}%", if self.exact { "" } else { "~" }, self.percent)?;
+        match self.charging {
+            Charging::Discharging => Ok(()),
+            Charging::Charging => write!(f, ", charging"),
+            Charging::Full => write!(f, ", charged"),
+            Charging::Error => write!(f, ", charging error"),
+        }
+    }
+}
+
+/// The mouse didn't answer: asleep, off or out of range.
+#[derive(Debug)]
+pub struct NoAnswer(pub String);
+
+impl fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoAnswer {}
 
 /// An error reported by the device itself.
 #[derive(Debug)]
@@ -179,6 +229,10 @@ impl Device {
         buf[3] = (function << 4) | sw_id();
         buf[4..4 + params.len()].copy_from_slice(params);
 
+        // Every open handle sees every reply, and replies are told apart only by the process's
+        // software ID: one request at a time per process, so two Devices (e.g. the window's
+        // background read and its Stop button) can't take each other's answers.
+        let _one_at_a_time = REQUEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut scratch = [0u8; 64];
         while self.ch.long.read_timeout(&mut scratch, 0)? > 0 {}
         if let Some(short) = &self.ch.short {
@@ -202,11 +256,11 @@ impl Device {
             if let Some(short) = &self.ch.short {
                 let n = short.read_timeout(&mut r, 0)?;
                 if n >= 6 && r[0] == REPORT_SHORT && r[1] == self.index && r[2] == 0x8f {
-                    bail!("device {} unreachable (receiver error {:#04x})", self.index, r[5]);
+                    return Err(NoAnswer(format!("device {} unreachable (receiver error {:#04x})", self.index, r[5])).into());
                 }
             }
         }
-        bail!("no answer from device {} (asleep or off?)", self.index)
+        Err(NoAnswer(format!("no answer from device {} (asleep or off?)", self.index)).into())
     }
 
     /// HID++ protocol version (root.ping).
@@ -247,6 +301,32 @@ impl Device {
             name.extend_from_slice(&chunk[..take]);
         }
         Ok(String::from_utf8_lossy(&name).trim_end_matches('\0').to_string())
+    }
+
+    // ---- battery ----
+
+    /// Battery state from feature 0x1004 (unified battery); `None` if the mouse doesn't have it.
+    pub fn battery(&mut self) -> Result<Option<Battery>> {
+        if !self.has(feature::UNIFIED_BATTERY)? {
+            return Ok(None);
+        }
+        // getStatus: [state of charge %, level bit (8 full, 4 good, 2 low, 1 critical), charging status, external power]
+        let r = self.call(feature::UNIFIED_BATTERY, 1, &[])?;
+        let (soc, level, status) = (r[0], r[1], r[2]);
+        let coarse = match level {
+            l if l & 8 != 0 => 90,
+            l if l & 4 != 0 => 50,
+            l if l & 2 != 0 => 20,
+            l if l & 1 != 0 => 5,
+            _ => 0,
+        };
+        let charging = match status {
+            0 => Charging::Discharging,
+            1 | 2 => Charging::Charging,
+            3 => Charging::Full,
+            _ => Charging::Error,
+        };
+        Ok(Some(Battery { percent: if soc > 0 { soc.min(100) } else { coarse }, exact: soc > 0, charging }))
     }
 
     // ---- report rate ----

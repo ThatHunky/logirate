@@ -20,9 +20,20 @@ mouse's own profile everywhere else.
 
 | File | What it is |
 |---|---|
-| `logirate-gui.exe` | Window: mouse status, rule editor, start/stop the service, start at login |
-| `logirated.exe` | The background service (no window). Logs to `%LOCALAPPDATA%\logirate\logirate.log` |
+| `logirate-gui.exe` | Window: mouse status and battery, rule editor, start/stop the service, start at login |
+| `logirated.exe` | The background service, with a tray icon. Logs to `%LOCALAPPDATA%\logirate\logirate.log` |
 | `logirate.exe` | Command line: `info`, `set`, `rules`, `add`, `remove`, `default`, `watch` |
+
+## Tray icon
+
+While the service runs it shows the mouse's battery level as a number in the notification area: white
+normally, amber at 20% and below, red at 10%, green while charging, grey while the mouse sleeps (last known
+value). The tooltip shows the mouse, battery and the rate in use. Click it to open the logirate window; right-click
+for the menu, where **Quit** hands the mouse back to its own profile and stops the service. Closing the window keeps
+the service and the icon. Windows 11 puts new tray icons in the overflow (^) at first; drag it onto the taskbar to
+keep it visible.
+
+Battery is read with HID++ feature `0x1004` (unified battery), about once a minute.
 
 ## Configuration
 
