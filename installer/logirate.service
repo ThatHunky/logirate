@@ -1,0 +1,12 @@
+[Unit]
+Description=logirate: per-app polling rate for Logitech mice
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/logirated
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

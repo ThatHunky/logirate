@@ -84,6 +84,8 @@ pub fn run(log: &mut dyn FnMut(&str)) -> ! {
         let (target, rule) = config.target_for(fg.as_ref(), &running);
         let why = match rule {
             Some(r) => format!("rule {}", r.name),
+            // Linux doesn't report the focused window.
+            None if cfg!(target_os = "linux") => "default".to_string(),
             None => format!("default, {}", fg.as_ref().map(|f| f.exe.as_str()).unwrap_or("no window")),
         };
 
@@ -194,6 +196,10 @@ fn load(log: &mut dyn FnMut(&str)) -> Config {
     match Config::load() {
         Ok(c) => {
             let rules: Vec<_> = c.rules.iter().map(|r| format!("{} -> {}", r.name, r.target)).collect();
+            #[cfg(target_os = "linux")]
+            for r in c.rules.iter().filter(|r| r.when == crate::config::When::Focused) {
+                log(&format!("rule {} is ignored: on Linux only rules with when = \"running\" work so far", r.name));
+            }
             log(&format!("config: default {}; rules: {}", c.default, if rules.is_empty() { "none".into() } else { rules.join("; ") }));
             c
         }

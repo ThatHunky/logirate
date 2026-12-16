@@ -4,7 +4,6 @@
 //! installer, or Windows signing out / shutting down). On close it hands the mouse back
 //! to its onboard profile first, so it never leaves the mouse stuck at a game's rate.
 //! The same window owns the tray icon (battery level, current rate, open / quit).
-#![windows_subsystem = "windows"]
 
 use logirate::tray::{CMD_OPEN, CMD_QUIT, Tray, WM_TRAY};
 use std::cell::RefCell;
@@ -136,7 +135,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
     }
 }
 
-fn main() {
+pub fn main() {
     std::panic::set_hook(Box::new(|info| log(&format!("crash: {}", info.to_string().replace('\n', " ")))));
     // Crisp tray icon at the screen's scaling instead of a blurry upscaled 16x16.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE) };

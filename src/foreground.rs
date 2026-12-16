@@ -57,6 +57,13 @@ pub fn running_exes() -> HashSet<String> {
     processes().into_iter().map(|(_, exe)| exe).collect()
 }
 
+/// The running programs to offer for new rules, sorted.
+pub fn running_apps() -> Vec<String> {
+    let mut apps: Vec<String> = running_exes().into_iter().filter(|p| p.ends_with(".exe")).collect();
+    apps.sort();
+    apps
+}
+
 /// (process id, lower-case file name) of every running process.
 fn processes() -> Vec<(u32, String)> {
     let mut out = Vec::new();

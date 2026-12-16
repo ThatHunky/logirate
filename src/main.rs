@@ -15,8 +15,9 @@ usage:
   logirate watch                       follow the foreground app using the config (Ctrl+C to stop)
   logirate config                      print the config file path (creates it if missing)
 
-logirated.exe runs the same watcher without a console and logs to
-%LOCALAPPDATA%\\logirate\\logirate.log.";
+Windows: logirated.exe runs the same watcher without a console and logs to
+%LOCALAPPDATA%\\logirate\\logirate.log.
+Linux: the logirate user service does (journalctl --user -u logirate). Only --running rules work there so far.";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

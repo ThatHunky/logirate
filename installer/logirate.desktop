@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=logirate
+Comment=Per-app polling rate for Logitech mice
+Exec=@BIN@/logirate-gui
+Icon=logirate
+Categories=Settings;HardwareSettings;
+Keywords=mouse;polling;DPI;Logitech;battery;
+StartupWMClass=logirate

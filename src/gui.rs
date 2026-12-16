@@ -1,22 +1,22 @@
 //! logirate-gui.exe: see the mouse, edit rules and manage the background service.
-#![windows_subsystem = "windows"]
 
 use eframe::egui::{
     self, Align, Color32, ComboBox, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, RichText, Sense, Stroke,
     StrokeKind, TextEdit, Ui, vec2,
 };
 use logirate::config::{Config, Rule, Target, VALID_RATES, When};
-use logirate::foreground::running_exes;
+use logirate::foreground::{running_apps, running_exes};
 use logirate::hidpp::{Battery, Charging, Device, Mode};
-use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-const NO_WINDOW: u32 = 0x0800_0000;
-const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg_attr(windows, path = "gui_windows.rs")]
+#[cfg_attr(target_os = "linux", path = "gui_linux.rs")]
+mod sys;
+
+/// Rules can follow the focused window only where logirate can see it.
+const FOCUS_RULES: bool = cfg!(windows);
 
 /// Colours. One accent; green / amber / red only carry meaning.
 mod c {
@@ -38,28 +38,21 @@ mod c {
 
 const SEMIBOLD: &str = "semibold";
 
-fn main() -> eframe::Result {
-    // One window: a second start (Start menu, tray) brings the open one to the front.
-    let mutex_name: Vec<u16> = r"Local\logirate-gui-single-instance".encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
-        windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Some(hwnd) = logirate::foreground::app_window("logirate-gui.exe") {
-                logirate::foreground::bring_to_front(hwnd);
-            }
-            return Ok(());
-        }
+pub fn main() -> eframe::Result {
+    // One window: a second start (start menu, tray) brings the open one to the front.
+    if sys::already_open() {
+        return Ok(());
     }
 
     // Never bigger than the screen (e.g. 1366x768, or 1080p at 150%): the right column
     // scrolls, so a short window still works.
-    let (work_w, work_h) = work_area();
+    let (work_w, work_h) = sys::work_area();
     let size = [1180f32.min(work_w - 40.0), 820f32.min(work_h - 60.0)];
     let min = [980f32.min(size[0]), 560f32.min(size[1])];
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("logirate")
+            .with_app_id("logirate")
             .with_icon(Arc::new(
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/logirate-256.png")).unwrap_or_default(),
             ))
@@ -78,46 +71,20 @@ fn main() -> eframe::Result {
     )
 }
 
-/// The primary monitor's work area (without the taskbar) in logical pixels, as window sizes use.
-fn work_area() -> (f32, f32) {
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
-    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut RECT as *mut _, 0) } != 0;
-    // Both answers are in the same units: physical if this process is DPI aware, scaled if not.
-    let scale = unsafe { GetDpiForSystem() }.max(96) as f32 / 96.0;
-    if !ok || r.right <= r.left || r.bottom <= r.top {
-        return (f32::MAX, f32::MAX);
-    }
-    ((r.right - r.left) as f32 / scale, (r.bottom - r.top) as f32 / scale)
-}
-
-/// Segoe UI, as in the rest of Windows; egui's own fonts stay as fallbacks (symbols, emoji).
+/// The system's own font; egui's fonts stay as fallbacks (symbols, emoji).
 fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let dir = PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts");
-    let mut add = |key: &str, file: &str| -> bool {
-        match std::fs::read(dir.join(file)) {
-            Ok(bytes) => {
-                fonts.font_data.insert(key.into(), Arc::new(egui::FontData::from_owned(bytes)));
-                true
-            }
-            Err(_) => false,
-        }
-    };
-    let regular = add("segoe", "segoeui.ttf");
-    let semibold = add("segoe-semibold", "seguisb.ttf");
     let base = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let mut proportional = base.clone();
-    if regular {
-        proportional.insert(0, "segoe".into());
+    let (mut proportional, mut strong) = (base.clone(), base);
+    let (regular, semibold) = sys::fonts();
+    if let Some(data) = regular {
+        fonts.font_data.insert("system".into(), Arc::new(data));
+        proportional.insert(0, "system".into());
+        strong.insert(0, "system".into());
     }
-    let mut strong = base;
-    if semibold {
-        strong.insert(0, "segoe-semibold".into());
-    } else if regular {
-        strong.insert(0, "segoe".into());
+    if let Some(data) = semibold {
+        fonts.font_data.insert("system-semibold".into(), Arc::new(data));
+        strong.insert(0, "system-semibold".into());
     }
     fonts.families.insert(FontFamily::Proportional, proportional);
     fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), strong);
@@ -326,26 +293,8 @@ fn local_time(utc: &str) -> String {
     let Some(hms) = utc.strip_suffix(" UTC") else { return utc.to_string() };
     let parts: Vec<i64> = hms.split(':').filter_map(|p| p.parse().ok()).collect();
     let [h, m, s] = parts[..] else { return utc.to_string() };
-    let t = (h * 3600 + m * 60 + s + utc_offset_secs()).rem_euclid(86_400);
+    let t = (h * 3600 + m * 60 + s + sys::utc_offset_secs()).rem_euclid(86_400);
     format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
-}
-
-/// Local time minus UTC, in seconds (daylight saving included).
-fn utc_offset_secs() -> i64 {
-    use windows_sys::Win32::Foundation::SYSTEMTIME;
-    use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
-    let (mut local, mut utc): (SYSTEMTIME, SYSTEMTIME) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
-    unsafe {
-        GetLocalTime(&mut local);
-        GetSystemTime(&mut utc);
-    }
-    let secs = |t: &SYSTEMTIME| (t.wHour as i64 * 60 + t.wMinute as i64) * 60;
-    let mut diff = secs(&local) - secs(&utc);
-    if local.wDay != utc.wDay {
-        // Crossed midnight: the local day is ahead (east of UTC) or behind.
-        diff += if (local.wYear, local.wMonth, local.wDay) > (utc.wYear, utc.wMonth, utc.wDay) { 86_400 } else { -86_400 };
-    }
-    diff
 }
 
 // ---- rules being edited ----
@@ -477,7 +426,7 @@ impl App {
             last_mouse: Instant::now(),
             running_apps: Vec::new(),
             service_running: false,
-            autostart: autostart_enabled(),
+            autostart: sys::autostart_enabled(),
             log: String::new(),
             last_poll: Instant::now() - Duration::from_secs(60),
         };
@@ -554,10 +503,8 @@ impl App {
         }
         let procs = running_exes();
         self.service_running = procs.contains("logirated.exe");
-        let mut apps: Vec<String> = procs.into_iter().filter(|p| p.ends_with(".exe")).collect();
-        apps.sort();
-        self.running_apps = apps;
-        self.log = read_log_tail(200);
+        self.running_apps = running_apps();
+        self.log = sys::read_log_tail(200);
     }
 
     fn header(&mut self, ui: &mut Ui) {
@@ -574,7 +521,7 @@ impl App {
                 // Right to left.
                 let mut on = self.autostart;
                 if toggle(ui, &mut on).changed() {
-                    match set_autostart(on) {
+                    match sys::set_autostart(on) {
                         Ok(()) => self.autostart = on,
                         Err(e) => self.message = e,
                     }
@@ -583,7 +530,7 @@ impl App {
                 ui.add_space(14.0);
                 if self.service_running {
                     if ui.button("Stop").on_hover_text("Stop the service and hand the mouse back to its own profile").clicked() {
-                        stop_service();
+                        sys::stop_service();
                         // The service can't clean up after a forced stop; hand the mouse back ourselves.
                         self.message = match Device::open().and_then(|mut d| d.use_onboard()) {
                             Ok(()) => "Service stopped; the mouse is back on its own profile.".into(),
@@ -595,7 +542,7 @@ impl App {
                     status_pill(ui, c::GREEN, "Service running");
                 } else {
                     if primary_button(ui, true, "Start service").clicked() {
-                        self.message = start_service().err().unwrap_or_else(|| "Service started.".into());
+                        self.message = sys::start_service().err().unwrap_or_else(|| "Service started.".into());
                         self.last_poll = Instant::now() - Duration::from_secs(60);
                     }
                     status_pill(ui, c::AMBER, "Service stopped");
@@ -748,12 +695,12 @@ impl App {
             let mut add: Option<EditRule> = None;
             let mut add_buttons = |ui: &mut Ui, running_apps: &[String]| {
                 if primary_button(ui, true, "+ Add rule").clicked() {
-                    add = Some(EditRule { rate: Some(8000), ..Default::default() });
+                    add = Some(EditRule { rate: Some(8000), running: !FOCUS_RULES, ..Default::default() });
                 }
                 ComboBox::from_id_salt("pick").width(200.0).selected_text("From a running app…").show_ui(ui, |ui| {
                     for app in running_apps {
                         if ui.selectable_label(false, app).clicked() {
-                            add = Some(EditRule { processes: app.clone(), rate: Some(8000), ..Default::default() });
+                            add = Some(EditRule { processes: app.clone(), rate: Some(8000), running: !FOCUS_RULES, ..Default::default() });
                         }
                     }
                 });
@@ -809,9 +756,18 @@ impl App {
                                 .width(140.0)
                                 .selected_text(if r.running { "while running" } else { "when focused" })
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut r.running, false, "when focused");
+                                    ui.add_enabled_ui(FOCUS_RULES, |ui| {
+                                        ui.selectable_value(&mut r.running, false, "when focused")
+                                            .on_disabled_hover_text("Not available on Linux yet");
+                                    });
                                     ui.selectable_value(&mut r.running, true, "while running");
                                 });
+                        };
+                        // Stays editable while it has text, so an old title can be cleared.
+                        let title_field = |ui: &mut Ui, r: &mut EditRule, h: f32| {
+                            ui.add_enabled_ui(FOCUS_RULES || !r.title.is_empty(), |ui| {
+                                ui.add_sized([ui.available_width(), h], TextEdit::singleline(&mut r.title).hint_text("optional"));
+                            });
                         };
                         let name_font = FontId::new(15.0, FontFamily::Name(SEMIBOLD.into()));
 
@@ -845,22 +801,24 @@ impl App {
                             ui.label(weak("Apps"));
                             let right = if narrow { 0.0 } else { 150.0 + 70.0 + 170.0 + 3.0 * gap };
                             let w = (ui.available_width() - right).max(120.0);
-                            ui.add_sized([w, h], TextEdit::singleline(&mut r.processes).hint_text("cs2.exe, valorant*.exe, D:\\Games\\*"));
+                            ui.add_sized([w, h], TextEdit::singleline(&mut r.processes).hint_text(sys::APPS_HINT));
                             if !narrow {
                                 when(ui, r);
                                 ui.label(weak("title has"));
-                                ui.add_sized([ui.available_width(), h], TextEdit::singleline(&mut r.title).hint_text("optional"));
+                                title_field(ui, r, h);
                             }
                         });
                         if narrow {
                             ui.horizontal(|ui| {
                                 ui.add_space(2.0);
                                 ui.label(weak("Window title has"));
-                                ui.add_sized([ui.available_width(), h], TextEdit::singleline(&mut r.title).hint_text("optional"));
+                                title_field(ui, r, h);
                             });
                         }
                         if let Some(e) = error {
                             ui.label(RichText::new(e).small().color(c::RED));
+                        } else if !FOCUS_RULES && !r.running {
+                            ui.label(RichText::new("Ignored on Linux for now: choose \"while running\".").small().color(c::AMBER));
                         }
                     });
                     ui.add_space(6.0);
@@ -874,7 +832,7 @@ impl App {
             }
             ui.add_space(2.0);
             ui.label(
-                weak("Checked top to bottom; the first match wins. Apps: comma-separated exe names; * and ? work; a pattern with \\ matches the full path. \"Onboard\" hands control back to the mouse's own profile.")
+                weak(format!("Checked top to bottom; the first match wins. Apps: {} \"Onboard\" hands control back to the mouse's own profile.", sys::APPS_HELP))
                     .small(),
             );
         });
@@ -979,71 +937,4 @@ fn rate_combo(ui: &mut Ui, id: impl egui::AsIdSalt, rate: &mut Option<u32>) {
             ui.selectable_value(rate, Some(hz), format!("{hz} Hz"));
         }
     });
-}
-
-fn exe_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default()
-}
-
-fn daemon_path() -> PathBuf {
-    exe_dir().join("logirated.exe")
-}
-
-fn start_service() -> Result<(), String> {
-    Command::new(daemon_path())
-        .creation_flags(NO_WINDOW)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Couldn't start {}: {e}", daemon_path().display()))
-}
-
-/// Asks the service to close (it resets the mouse itself); force-kills it if it doesn't go.
-fn stop_service() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
-    let class: Vec<u16> = "logirated-window".encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        let hwnd = FindWindowW(class.as_ptr(), std::ptr::null());
-        if !hwnd.is_null() {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
-        }
-    }
-    for _ in 0..30 {
-        if !running_exes().contains("logirated.exe") {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let _ = Command::new("taskkill").args(["/IM", "logirated.exe", "/F"]).creation_flags(NO_WINDOW).status();
-}
-
-fn autostart_enabled() -> bool {
-    Command::new("reg")
-        .args(["query", RUN_KEY, "/v", "logirate"])
-        .creation_flags(NO_WINDOW)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-fn set_autostart(on: bool) -> Result<(), String> {
-    let status = if on {
-        let value = format!("\"{}\"", daemon_path().display());
-        Command::new("reg").args(["add", RUN_KEY, "/v", "logirate", "/t", "REG_SZ", "/d", &value, "/f"]).creation_flags(NO_WINDOW).status()
-    } else {
-        Command::new("reg").args(["delete", RUN_KEY, "/v", "logirate", "/f"]).creation_flags(NO_WINDOW).status()
-    };
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        _ => Err("Couldn't change the login setting".into()),
-    }
-}
-
-fn read_log_tail(lines: usize) -> String {
-    match std::fs::read_to_string(logirate::paths::log_file()) {
-        Ok(text) => {
-            let all: Vec<&str> = text.lines().collect();
-            all[all.len().saturating_sub(lines)..].join("\n")
-        }
-        Err(_) => String::new(),
-    }
 }

@@ -70,6 +70,21 @@ cargo build --release
 
 Needs Rust with the MSVC toolchain (Visual Studio Build Tools, C++).
 
+## Linux
+
+Everything works on Linux except rules that depend on the focused window: only `when = "running"` rules apply, others
+are skipped with a note in the log. Made for KDE Plasma; the tray icon needs a desktop with StatusNotifierItem support.
+
+```sh
+./installer/install-linux.sh
+```
+
+This builds logirate, puts the programs in `~/.local/bin`, adds a menu entry and starts a systemd user service at login.
+
+- Config: `~/.config/logirate/config.toml`. Log: `journalctl --user -u logirate`.
+- A Windows config works as it is: native programs also match with `.exe` added, so `cs2.exe` matches `cs2`.
+- Your user needs access to the mouse's `/dev/hidraw*` device. The udev rules that come with Solaar or Steam provide it.
+
 ## Notes
 
 - Tested with a LIGHTSPEED receiver (`046d:c54d`). Other HID++ 2.0 mice with `0x8060`/`0x8061` should work.
