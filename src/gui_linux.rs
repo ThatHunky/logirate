@@ -94,8 +94,12 @@ pub fn start_service() -> Result<(), String> {
 }
 
 /// Stops the service; it resets the mouse itself.
-pub fn stop_service() {
-    let _ = systemctl(&["stop", SERVICE]);
+pub fn stop_service() -> Result<(), String> {
+    systemctl(&["stop", SERVICE]).map_err(|e| format!("Couldn't stop the service: {e}"))?;
+    if logirate::foreground::running_exes().contains("logirated") {
+        return Err("logirated is still running: it was started outside the service. Stop it where you started it.".into());
+    }
+    Ok(())
 }
 
 pub fn autostart_enabled() -> bool {

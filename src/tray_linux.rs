@@ -7,6 +7,7 @@ use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont, point};
 use ksni::blocking::TrayMethods;
 use ksni::menu::StandardItem;
 use ksni::{Category, Icon, MenuItem, OfflineReason, ToolTip};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -165,26 +166,48 @@ fn open_window() {
     });
 }
 
-/// True when the panel is light (dark text is needed there), from KDE's colour scheme.
+/// True when the panel is light (dark text is needed there), from KDE's settings.
 fn light_panel() -> bool {
-    let Some(home) = std::env::home_dir() else { return false };
-    let text = std::fs::read_to_string(home.join(".config/kdeglobals")).unwrap_or_default();
-    panel_is_light(&text)
+    // The user's own settings, those of the chosen global theme, then the system's.
+    let config = std::env::home_dir().unwrap_or_default().join(".config");
+    let read = |name: &str| -> Vec<String> {
+        [config.join(name), config.join("kdedefaults").join(name), Path::new("/etc/xdg").join(name)]
+            .iter()
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .collect()
+    };
+    panel_is_light(&read("plasmarc"), &read("kdeglobals"))
 }
 
-fn panel_is_light(kdeglobals: &str) -> bool {
-    // Breeze Twilight: light windows, dark panel.
-    if kdeglobals.contains("LookAndFeelPackage=org.kde.breezetwilight.desktop") {
+/// The first value of `key` in `[group]` among KDE config files.
+fn setting<'a>(files: &'a [String], group: &str, key: &str) -> Option<&'a str> {
+    files.iter().find_map(|text| {
+        text.lines()
+            .skip_while(|l| l.trim() != group)
+            .skip(1)
+            .take_while(|l| !l.starts_with('['))
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+    })
+}
+
+fn panel_is_light(plasmarc: &[String], kdeglobals: &[String]) -> bool {
+    // A Plasma style with its own colours, e.g. breeze-dark in Breeze Twilight; others follow the colour scheme.
+    let style = setting(plasmarc, "[Theme]", "name").unwrap_or_default().to_lowercase();
+    if style.contains("dark") {
         return false;
     }
-    let background = kdeglobals
-        .lines()
-        .skip_while(|l| l.trim() != "[Colors:Window]")
-        .skip(1)
-        .take_while(|l| !l.starts_with('['))
-        .find_map(|l| l.strip_prefix("BackgroundNormal="));
-    let rgb: Vec<u32> = background.unwrap_or_default().split(',').filter_map(|v| v.trim().parse().ok()).collect();
-    matches!(rgb[..], [r, g, b] if (r * 299 + g * 587 + b * 114) / 1000 > 128)
+    if style.contains("light") {
+        return true;
+    }
+    let background = setting(kdeglobals, "[Colors:Window]", "BackgroundNormal").unwrap_or_default();
+    let rgb: Vec<u32> = background.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    if let [r, g, b] = rgb[..] {
+        return (r * 299 + g * 587 + b * 114) / 1000 > 128;
+    }
+    // Colours never changed: KDE is light unless the scheme's name says otherwise. Other desktops
+    // without any KDE settings usually have a dark panel.
+    let scheme = setting(kdeglobals, "[General]", "ColorScheme").unwrap_or_default().to_lowercase();
+    !kdeglobals.is_empty() && !scheme.contains("dark")
 }
 
 /// The system's bold sans-serif font.
@@ -252,11 +275,19 @@ mod tests {
 
     #[test]
     fn panel_colour() {
-        let with = |rgb: &str| format!("[Colors:View]\nBackgroundNormal=1,1,1\n[Colors:Window]\nX=1\nBackgroundNormal={rgb}\n[WM]\n");
-        assert!(!panel_is_light(&with("32,35,38")));
-        assert!(panel_is_light(&with("239,240,241")));
-        assert!(!panel_is_light(&(with("239,240,241") + "LookAndFeelPackage=org.kde.breezetwilight.desktop\n")));
-        assert!(!panel_is_light(""));
+        let colors = |rgb: &str| vec![format!("[Colors:View]\nBackgroundNormal=1,1,1\n[Colors:Window]\nX=1\nBackgroundNormal={rgb}\n[WM]\n")];
+        let style = |name: &str| vec![format!("[Theme]\nname={name}\n")];
+        let general = |s: &str| vec![format!("[General]\n{s}\n")];
+        assert!(!panel_is_light(&[], &colors("32,35,38")));
+        assert!(panel_is_light(&[], &colors("239,240,241")));
+        // The Plasma style wins over the windows' colours.
+        assert!(!panel_is_light(&style("breeze-dark"), &colors("239,240,241")));
+        assert!(panel_is_light(&style("breeze-light"), &colors("32,35,38")));
+        assert!(!panel_is_light(&style("default"), &colors("32,35,38")));
+        // A fresh KDE without colours, and a desktop without KDE.
+        assert!(panel_is_light(&[], &general("ColorScheme=BreezeClassic")));
+        assert!(!panel_is_light(&[], &general("ColorScheme=BreezeDark")));
+        assert!(!panel_is_light(&[], &[]));
     }
 
     #[test]

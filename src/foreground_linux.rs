@@ -22,9 +22,7 @@ pub fn foreground() -> Option<Foreground> {
 pub fn running_exes() -> HashSet<String> {
     let mut out = HashSet::new();
     for p in processes() {
-        // For Windows games the program file is Wine itself, and the first argument is the game's .exe.
-        p.exe.iter().for_each(|exe| add(&mut out, exe));
-        add(&mut out, &p.arg0);
+        p.names().for_each(|name| add(&mut out, name));
     }
     out
 }
@@ -39,8 +37,7 @@ pub fn running_apps() -> Vec<String> {
             if arg0.ends_with(".exe") {
                 return Some(arg0);
             }
-            let helper = ["/usr/lib", "/usr/libexec", "/usr/sbin"].iter().any(|d| exe.starts_with(d));
-            (!helper).then(|| file_name(&exe))
+            (!is_helper(&exe)).then(|| file_name(&exe))
         })
         .filter(|name| !name.is_empty())
         .collect();
@@ -49,9 +46,24 @@ pub fn running_apps() -> Vec<String> {
     apps
 }
 
+/// True for programs the system runs in the background. Apps like Firefox live in /usr/lib64.
+fn is_helper(exe: &str) -> bool {
+    ["/usr/lib/", "/usr/libexec/", "/usr/lib64/libexec/", "/usr/sbin/"].iter().any(|d| exe.starts_with(d))
+}
+
 struct Process {
     exe: Option<String>,
     arg0: String,
+}
+
+impl Process {
+    /// The paths that say which program this is. Programs can write anything into their first
+    /// argument, so it only counts if there is nothing better, or for Windows games: there the
+    /// program file is Wine itself, and the first argument is the game's .exe.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        let arg0 = (self.exe.is_none() || self.arg0.to_lowercase().ends_with(".exe")).then_some(self.arg0.as_str());
+        self.exe.as_deref().into_iter().chain(arg0)
+    }
 }
 
 fn processes() -> impl Iterator<Item = Process> {
@@ -96,6 +108,24 @@ mod tests {
         add(&mut out, r"Z:\Games\Some Game\Game.EXE");
         add(&mut out, "");
         assert_eq!(out, HashSet::from(["cs2", "cs2.exe", "game.exe"].map(String::from)));
+    }
+
+    #[test]
+    fn process_titles_are_not_names() {
+        let names = |exe: Option<&str>, arg0: &str| {
+            let p = Process { exe: exe.map(String::from), arg0: arg0.into() };
+            p.names().map(file_name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(Some("/usr/bin/worker"), "worker: indexing /games/cs2"), ["worker"]);
+        assert_eq!(names(Some("/opt/wine/wine64-preloader"), r"Z:\Games\Game.EXE"), ["wine64-preloader", "game.exe"]);
+        assert_eq!(names(None, "/usr/bin/cs2"), ["cs2"]);
+    }
+
+    #[test]
+    fn helpers_are_not_offered() {
+        assert!(!is_helper("/usr/lib64/firefox/firefox"));
+        assert!(is_helper("/usr/lib/systemd/systemd"));
+        assert!(is_helper("/usr/libexec/kf6/kscreen_backend_launcher"));
     }
 
     #[test]

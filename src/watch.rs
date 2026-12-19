@@ -60,9 +60,9 @@ pub fn run(log: &mut dyn FnMut(&str)) -> ! {
     let mut device: Option<Device> = None;
     let mut applied: Option<Target> = None;
     let mut last_verify = Instant::now();
-    let mut last_open = Instant::now() - REOPEN_EVERY;
+    let mut last_open: Option<Instant> = None;
     let mut last_error = String::new();
-    let mut last_battery = Instant::now() - BATTERY_EVERY;
+    let mut last_battery: Option<Instant> = None;
     let mut battery_wait = Duration::ZERO;
 
     log(&format!("logirate started, config {}", Config::path().display()));
@@ -90,7 +90,7 @@ pub fn run(log: &mut dyn FnMut(&str)) -> ! {
         };
 
         let verify_due = matches!(target, Target::Host { .. }) && last_verify.elapsed() >= VERIFY_EVERY;
-        let battery_due = last_battery.elapsed() >= battery_wait;
+        let battery_due = last_battery.is_none_or(|t| t.elapsed() >= battery_wait);
         if applied == Some(target) && !verify_due && !battery_due {
             continue;
         }
@@ -100,10 +100,10 @@ pub fn run(log: &mut dyn FnMut(&str)) -> ! {
             continue;
         }
         if device.is_none() {
-            if last_open.elapsed() < REOPEN_EVERY {
+            if last_open.is_some_and(|t| t.elapsed() < REOPEN_EVERY) {
                 continue;
             }
-            last_open = Instant::now();
+            last_open = Some(Instant::now());
             match Device::open() {
                 Ok(d) => {
                     log(&format!("mouse found on {} (device {})", d.receiver(), d.index));
@@ -146,7 +146,7 @@ pub fn run(log: &mut dyn FnMut(&str)) -> ! {
                 publish(|s| (s.applied, s.why) = (Some(target), why.clone()));
                 if battery_due {
                     // A failed read (mouse asleep) keeps the last value and the device: no log, no re-apply.
-                    last_battery = Instant::now();
+                    last_battery = Some(Instant::now());
                     let reading = dev.battery();
                     battery_wait = if reading.is_ok() { BATTERY_EVERY } else { BATTERY_RETRY };
                     // A HID error (not a timeout) means the handle is dead, e.g. the receiver was

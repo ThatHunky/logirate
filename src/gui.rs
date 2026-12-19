@@ -409,7 +409,8 @@ struct App {
     service_running: bool,
     autostart: bool,
     log: String,
-    last_poll: Instant,
+    /// When the service and log were last looked at; `None` means look again now.
+    last_poll: Option<Instant>,
 }
 
 impl App {
@@ -428,7 +429,7 @@ impl App {
             service_running: false,
             autostart: sys::autostart_enabled(),
             log: String::new(),
-            last_poll: Instant::now() - Duration::from_secs(60),
+            last_poll: None,
         };
         app.reload();
         app.refresh_mouse();
@@ -494,10 +495,10 @@ impl App {
             self.mouse = Some(result);
             self.mouse_reading = None;
         }
-        if self.last_poll.elapsed() < Duration::from_secs(2) {
+        if self.last_poll.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
             return;
         }
-        self.last_poll = Instant::now();
+        self.last_poll = Some(Instant::now());
         if self.last_mouse.elapsed() >= Duration::from_secs(30) {
             self.refresh_mouse();
         }
@@ -530,20 +531,22 @@ impl App {
                 ui.add_space(14.0);
                 if self.service_running {
                     if ui.button("Stop").on_hover_text("Stop the service and hand the mouse back to its own profile").clicked() {
-                        sys::stop_service();
-                        // The service can't clean up after a forced stop; hand the mouse back ourselves.
-                        self.message = match Device::open().and_then(|mut d| d.use_onboard()) {
-                            Ok(()) => "Service stopped; the mouse is back on its own profile.".into(),
-                            Err(e) => format!("Service stopped, but the mouse couldn't be reset: {e:#}"),
+                        self.message = match sys::stop_service() {
+                            // The service can't clean up after a forced stop; hand the mouse back ourselves.
+                            Ok(()) => match Device::open().and_then(|mut d| d.use_onboard()) {
+                                Ok(()) => "Service stopped; the mouse is back on its own profile.".into(),
+                                Err(e) => format!("Service stopped, but the mouse couldn't be reset: {e:#}"),
+                            },
+                            Err(e) => e,
                         };
                         self.refresh_mouse();
-                        self.last_poll = Instant::now() - Duration::from_secs(60);
+                        self.last_poll = None;
                     }
                     status_pill(ui, c::GREEN, "Service running");
                 } else {
                     if primary_button(ui, true, "Start service").clicked() {
                         self.message = sys::start_service().err().unwrap_or_else(|| "Service started.".into());
-                        self.last_poll = Instant::now() - Duration::from_secs(60);
+                        self.last_poll = None;
                     }
                     status_pill(ui, c::AMBER, "Service stopped");
                 }

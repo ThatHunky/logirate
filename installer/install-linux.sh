@@ -8,8 +8,12 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 install -Dm644 assets/logirate-256.png "$data/icons/hicolor/256x256/apps/logirate.png"
 mkdir -p "$data/applications"
 sed "s|@BIN@|$HOME/.local/bin|" installer/logirate.desktop > "$data/applications/logirate.desktop"
-install -Dm644 -t "$HOME/.config/systemd/user" installer/logirate.service
+unit="$HOME/.config/systemd/user/logirate.service"
+first=yes
+[ ! -e "$unit" ] || first=no
+install -Dm644 installer/logirate.service "$unit"
 systemctl --user daemon-reload
-systemctl --user enable logirate.service
+# An update keeps the "Start at login" choice made in the window.
+[ "$first" = no ] || systemctl --user enable logirate.service
 systemctl --user restart logirate.service
 echo "logirate is installed and running. Settings: $("$HOME/.local/bin/logirate" config)"

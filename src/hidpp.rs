@@ -14,10 +14,26 @@ const REPORT_SHORT: u8 = 0x10;
 const REPORT_LONG: u8 = 0x11;
 const LONG_LEN: usize = 20;
 
-/// HID++ software ID (1..=15), different per process so the daemon, GUI and CLI,
+/// HID++ software ID (1..=15), different per program so the daemon, GUI and CLI,
 /// which all see every reply on the shared receiver, don't take each other's answers.
+/// Not 1: that's the Linux kernel's own Logitech driver.
 fn sw_id() -> u8 {
-    (std::process::id() % 15 + 1) as u8
+    static ID: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap_or_default();
+        sw_id_for(&exe.file_name().unwrap_or_default().to_string_lossy())
+    })
+}
+
+fn sw_id_for(program: &str) -> u8 {
+    // Starts with: the name can end in ".exe", or " (deleted)" after an update on Linux.
+    if program.starts_with("logirated") {
+        0x0a
+    } else if program.starts_with("logirate-gui") {
+        0x0b
+    } else {
+        0x0c
+    }
 }
 const TIMEOUT: Duration = Duration::from_millis(800);
 static REQUEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -160,14 +176,21 @@ impl fmt::Display for Dpi {
     }
 }
 
-fn open_channels(api: &HidApi) -> Vec<Channel> {
+/// The usable channels, and an error for each one that exists but can't be opened.
+fn open_channels(api: &HidApi) -> (Vec<Channel>, Vec<String>) {
     let infos: Vec<_> = api
         .device_list()
         .filter(|d| d.vendor_id() == LOGITECH_VID && d.usage_page() == HIDPP_USAGE_PAGE)
         .collect();
-    let mut out = Vec::new();
+    let (mut out, mut failed) = (Vec::new(), Vec::new());
     for long in infos.iter().filter(|d| d.usage() == USAGE_LONG) {
-        let Ok(long_dev) = api.open_path(long.path()) else { continue };
+        let long_dev = match api.open_path(long.path()) {
+            Ok(d) => d,
+            Err(e) => {
+                failed.push(format!("{} [{:04x}]: {e}", long.product_string().unwrap_or("?"), long.product_id()));
+                continue;
+            }
+        };
         let short_dev = infos
             .iter()
             .find(|d| {
@@ -183,7 +206,7 @@ fn open_channels(api: &HidApi) -> Vec<Channel> {
             product: long.product_string().unwrap_or("?").to_string(),
         });
     }
-    out
+    (out, failed)
 }
 
 impl Device {
@@ -191,7 +214,8 @@ impl Device {
     pub fn open() -> Result<Device> {
         let api = HidApi::new().context("HID API init failed")?;
         let mut seen = Vec::new();
-        for ch in open_channels(&api) {
+        let (channels, failed) = open_channels(&api);
+        for ch in channels {
             let label = format!("{} [{:04x}]", ch.product, ch.product_id);
             let mut dev = Device { ch, index: 0, features: HashMap::new(), onboard_dpi: None };
             for index in [1u8, 2, 3, 4, 5, 6, 0xff] {
@@ -207,6 +231,10 @@ impl Device {
                 }
             }
             seen.push(label);
+        }
+        if !failed.is_empty() {
+            let hint = if cfg!(target_os = "linux") { " (no permission? Solaar's or Steam's udev rules give access)" } else { "" };
+            bail!("couldn't open {}{hint}", failed.join(", "));
         }
         if seen.is_empty() {
             bail!("no Logitech HID++ receiver or mouse found");
@@ -490,5 +518,18 @@ impl Device {
             (Some(d), base) => Some(Dpi { x: d, y: d, lod: base.and_then(|b| b.lod) }),
             (None, base) => base,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_have_their_own_software_id() {
+        let ids = ["logirated.exe", "logirate-gui.exe", "logirate.exe"].map(sw_id_for);
+        assert_eq!(ids, ["logirated (deleted)", "logirate-gui", "logirate"].map(sw_id_for));
+        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+        assert!(ids.iter().all(|id| (2..=15).contains(id)));
     }
 }

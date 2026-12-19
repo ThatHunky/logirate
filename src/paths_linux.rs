@@ -16,7 +16,11 @@ pub fn config_file() -> PathBuf {
         .join("config.toml")
 }
 
-/// `/run/user/<id>/logirate`, for the single-instance lock.
+/// `/run/user/<id>/logirate`, for the single-instance locks. Without one, a folder only this user
+/// can write to, not the shared /tmp.
 pub fn runtime_dir() -> PathBuf {
-    xdg("XDG_RUNTIME_DIR").unwrap_or_else(std::env::temp_dir).join("logirate")
+    xdg("XDG_RUNTIME_DIR")
+        .or_else(|| std::env::home_dir().map(|h| h.join(".cache")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("logirate")
 }

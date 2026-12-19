@@ -45,7 +45,10 @@ fn run(args: &[String]) -> Result<()> {
             println!("default: {}", c.default);
             Ok(())
         }
-        Some("watch") => logirate::watch::run(&mut |m| println!("{} {m}", stamp())),
+        Some("watch") => {
+            hand_back_on_ctrl_c()?;
+            logirate::watch::run(&mut print_log)
+        }
         Some("config") => Config::load().map(|_| println!("{}", Config::path().display())),
         Some("raw") => raw(&args[1..]),
         _ => {
@@ -117,7 +120,8 @@ fn rules() -> Result<()> {
     println!("config : {}", Config::path().display());
     println!("default: {}", c.default);
     if c.rules.is_empty() {
-        println!("no rules yet. Example: logirate add cs2.exe 8000");
+        let running = if cfg!(target_os = "linux") { " --running" } else { "" };
+        println!("no rules yet. Example: logirate add cs2.exe 8000{running}");
     }
     for (i, r) in c.rules.iter().enumerate() {
         let mut what = r.processes.join(", ");
@@ -126,6 +130,9 @@ fn rules() -> Result<()> {
         }
         let when = if r.when == When::Running { "while running" } else { "while focused" };
         println!("{:>3}. {}: {what} {when} -> {}", i + 1, r.name, r.target);
+    }
+    if cfg!(target_os = "linux") && c.rules.iter().any(|r| r.when == When::Focused) {
+        println!("note: \"while focused\" rules are ignored on Linux for now. Add them with --running instead.");
     }
     Ok(())
 }
@@ -181,6 +188,36 @@ fn raw(args: &[String]) -> Result<()> {
     let params = params.iter().map(|p| u8::from_str_radix(p.trim_start_matches("0x"), 16)).collect::<Result<Vec<_>, _>>()?;
     let mut dev = Device::open()?;
     println!("{feat:04x} fn{func} {params:02x?} -> {:02x?}", dev.raw(feat, func, &params)?);
+    Ok(())
+}
+
+fn print_log(m: &str) {
+    println!("{} {m}", stamp());
+}
+
+/// Ctrl+C in `logirate watch` hands the mouse back instead of leaving it at a game's rate.
+#[cfg(target_os = "linux")]
+fn hand_back_on_ctrl_c() -> Result<()> {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    let mut signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP])?;
+    std::thread::spawn(move || {
+        signals.forever().next();
+        logirate::watch::shutdown(&mut print_log);
+        std::process::exit(0);
+    });
+    Ok(())
+}
+
+/// Ctrl+C in `logirate watch` hands the mouse back instead of leaving it at a game's rate.
+#[cfg(windows)]
+fn hand_back_on_ctrl_c() -> Result<()> {
+    unsafe extern "system" fn on_event(_event: u32) -> i32 {
+        logirate::watch::shutdown(&mut print_log);
+        std::process::exit(0);
+    }
+    if unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_event), 1) } == 0 {
+        bail!("can't listen for Ctrl+C");
+    }
     Ok(())
 }
 

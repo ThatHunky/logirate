@@ -85,7 +85,7 @@ pub fn start_service() -> Result<(), String> {
 }
 
 /// Asks the service to close (it resets the mouse itself); force-kills it if it doesn't go.
-pub fn stop_service() {
+pub fn stop_service() -> Result<(), String> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
     let class: Vec<u16> = "logirated-window".encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
@@ -96,11 +96,16 @@ pub fn stop_service() {
     }
     for _ in 0..30 {
         if !running_exes().contains("logirated.exe") {
-            return;
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = Command::new("taskkill").args(["/IM", "logirated.exe", "/F"]).creation_flags(NO_WINDOW).status();
+    match Command::new("taskkill").args(["/IM", "logirated.exe", "/F"]).creation_flags(NO_WINDOW).status() {
+        Ok(s) if s.success() => Ok(()),
+        // It may have closed by itself just before.
+        _ if !running_exes().contains("logirated.exe") => Ok(()),
+        _ => Err("Couldn't stop the service".into()),
+    }
 }
 
 pub fn autostart_enabled() -> bool {
